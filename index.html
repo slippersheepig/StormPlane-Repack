@@ -13,6 +13,8 @@
     <canvas id="game-canvas" tabindex="0" aria-label="游戏画布"></canvas>
   </div>
 
+  <div id="vignette" aria-hidden="true"></div>
+
   <div id="hud" aria-hidden="true">
     <div class="hud-item hud-score">
       <span class="hud-label">分数</span>
@@ -29,6 +31,11 @@
     <div class="hud-divider" aria-hidden="true"></div>
     <div class="hud-item hud-weapon">
       <span id="weapon-badge" class="weapon-pill" data-tier="single">蓝刃</span>
+    </div>
+    <div class="hud-item hud-combo" id="combo-wrap" hidden>
+      <span class="hud-label">连击</span>
+      <span id="combo-value" class="hud-value">0</span>
+      <span id="combo-mult" class="combo-mult">x1.0</span>
     </div>
     <div class="hud-divider" aria-hidden="true"></div>
     <div class="hud-item hud-level">
