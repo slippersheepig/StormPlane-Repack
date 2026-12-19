@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="沙漠风暴网页端重制：Pyodide 驱动的纵版射击游戏" />
+  <meta name="theme-color" content="#030712" />
   <title>沙漠风暴 REPACK</title>
-  <link rel="icon" href="./img/planeicon.png" />
+  <link rel="icon" href="./img/ic_launcher.png" />
   <link rel="apple-touch-icon" href="./img/ic_launcher.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -106,7 +108,7 @@
         <button type="button" data-diff="normal" class="active">普通</button>
         <button type="button" data-diff="hard">困难</button>
       </div>
-      <p id="diff-desc" class="diff-desc">均衡敌机与弹幕密度，标准空战体验</p>
+      <p id="diff-desc" class="diff-desc">均衡敌机与弹幕密度 · 标准街机空战体验</p>
       <button id="start-btn" type="button" class="primary-btn">开始游戏</button>
       <p class="controls-hint">方向键 / WASD / 拖拽移动 · 自动连射 · P 暂停</p>
     </div>
@@ -132,13 +134,13 @@
           if (bestEl) bestEl.textContent = String(savedBest);
           if (rec) rec.hidden = false;
         }
-      } catch (e) {}
+      } catch (e) { /* localStorage 不可用时忽略，菜单记录由 Python 侧补齐 */ }
 
       diffBtns.forEach((btn) => {
-        btn.addEventListener('click', function () {
+        btn.addEventListener('click', () => {
           diffBtns.forEach((b) => b.classList.remove('active'));
-          this.classList.add('active');
-          selected = this.dataset.diff || 'normal';
+          btn.classList.add('active');
+          selected = btn.dataset.diff || 'normal';
           window.__desiredDifficulty = selected;
           if (diffDesc && DIFF_DESC[selected]) {
             diffDesc.textContent = DIFF_DESC[selected];
@@ -149,17 +151,9 @@
         }, { passive: true });
       });
 
-      document.getElementById('start-btn').addEventListener('click', function () {
-        if (!window.__pyReady) {
-          window.__startClicked = true;
-        }
-      }, { passive: true });
-
       const retryBtn = document.getElementById('retry-btn');
       if (retryBtn) {
-        retryBtn.addEventListener('click', function () {
-          window.location.reload();
-        });
+        retryBtn.addEventListener('click', () => window.location.reload());
       }
     })();
   </script>
@@ -295,8 +289,8 @@
 
         setProgress(92, '正在加载游戏核心模块...');
         const [utilsRes, mainRes] = await Promise.all([
-          fetch('utils.py'),
-          fetch('main.py')
+          fetch('utils.py', { cache: 'no-cache' }),
+          fetch('main.py', { cache: 'no-cache' })
         ]);
         if (!utilsRes.ok) throw new Error('无法加载 utils.py (HTTP ' + utilsRes.status + ')');
         if (!mainRes.ok) throw new Error('无法加载 main.py (HTTP ' + mainRes.status + ')');
@@ -308,7 +302,6 @@
         pyodide.FS.writeFile('utils.py', utilsCode);
         await pyodide.runPythonAsync(mainCode);
 
-        window.__pyReady = true;
         setProgress(100, '准备就绪');
 
         const ld = document.getElementById('loading');
