@@ -134,6 +134,9 @@ def _keep_proxy(fn):
     return proxy
 
 
+_noop_proxy = _keep_proxy(lambda *_args: None)
+
+
 def _js_dict_get(js_obj, key):
     """安全读取 JS 普通对象属性，兼容 Pyodide JsProxy。"""
     if js_obj is None:
@@ -190,6 +193,7 @@ def _save_muted(flag):
 
 _tier_cache_score = -1
 _tier_cache_value = 0
+
 
 def get_difficulty_tier(current_score):
     """按分数计算动态难度档位（带缓存，避免每帧重复遍历阈值表）。"""
@@ -336,6 +340,12 @@ def _get_pooled_audio(key):
     return pool[0]
 
 
+def _play_audio(audio):
+    promise = audio.play()
+    if promise is not None and hasattr(promise, "catch"):
+        promise.catch(_noop_proxy)
+
+
 def play_sound(key, vol=0.7):
     if muted:
         return
@@ -351,9 +361,7 @@ def play_sound(key, vol=0.7):
             return
         audio.currentTime = 0
         audio.volume = vol
-        p = audio.play()
-        if p is not None and hasattr(p, "catch"):
-            p.catch(_noop_proxy)
+        _play_audio(audio)
     except Exception:
         pass
 
@@ -369,9 +377,7 @@ def _start_bgm():
     try:
         _bgm_audio.currentTime = 0
         if not muted:
-            p = _bgm_audio.play()
-            if p is not None and hasattr(p, "catch"):
-                p.catch(_noop_proxy)
+            _play_audio(_bgm_audio)
     except Exception:
         pass
 
@@ -399,6 +405,18 @@ def _sync_mute_button():
         mute_btn.classList.remove("muted")
 
 
+def _resume_bgm():
+    if muted:
+        return
+    if _bgm_audio is None:
+        _start_bgm()
+        return
+    try:
+        _play_audio(_bgm_audio)
+    except Exception:
+        pass
+
+
 def toggle_mute(*_args):
     global muted
     muted = not muted
@@ -407,18 +425,7 @@ def toggle_mute(*_args):
     if muted:
         _pause_bgm(reset_pos=False)
     elif state == "playing" and not paused:
-        if _bgm_audio is not None:
-            try:
-                p = _bgm_audio.play()
-                if p is not None and hasattr(p, "catch"):
-                    p.catch(_noop_proxy)
-            except Exception:
-                pass
-        else:
-            _start_bgm()
-
-
-_noop_proxy = _keep_proxy(lambda *_args: None)
+        _resume_bgm()
 
 
 # ====== 深空背景与视差星尘 ======
@@ -531,7 +538,6 @@ def draw_background():
         ctx.fillStyle = "#030712"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
 
-    # 轻量前景流光星尘，提供双层视差速度感
     ctx.fillStyle = "#bfefff"
     for sx, sy, _spd, length, alpha in star_streaks:
         ctx.globalAlpha = alpha
@@ -540,6 +546,7 @@ def draw_background():
 
 
 def fit_canvas():
+    global _boss_bar_grad_key
     container = document.getElementById("game-container")
     if container is not None:
         rect = container.getBoundingClientRect()
@@ -550,6 +557,8 @@ def fit_canvas():
 
     w = max(1, int(math.floor(w)))
     h = max(1, int(math.floor(h)))
+    if canvas.width == w and canvas.height == h and bg_offscreen is not None:
+        return
     canvas.style.width = f"{w}px"
     canvas.style.height = f"{h}px"
     canvas.width = w
@@ -561,7 +570,6 @@ def fit_canvas():
     except Exception:
         pass
 
-    global _boss_bar_grad_key
     _boss_bar_grad_key = None
 
     if "player" in globals() and player is not None:
@@ -733,6 +741,7 @@ class LightningBolt:
         ctx.stroke()
         ctx.restore()
 
+
 class FloatingText:
     def __init__(self, x, y, text, color="#7ceeff", life=52):
         self.x = x
@@ -837,7 +846,6 @@ class Player:
         flame_len = 20.0 * flicker
         base_y = self.h * 0.44
         for ox in (-6.5, 6.5):
-            # 外层等离子尾焰
             ctx.fillStyle = meta["flame_outer"]
             ctx.beginPath()
             ctx.moveTo(ox - 4.4, base_y)
@@ -845,7 +853,6 @@ class Player:
             ctx.lineTo(ox, base_y + flame_len)
             ctx.closePath()
             ctx.fill()
-            # 白热内核
             ctx.fillStyle = meta["flame_inner"]
             ctx.beginPath()
             ctx.moveTo(ox - 2.1, base_y)
@@ -876,14 +883,12 @@ class Player:
 
         radius = self.w * 0.74
         ctx.save()
-        # 底层能量淡环
         ctx.strokeStyle = "rgba(72, 236, 255, 0.24)"
         ctx.lineWidth = 2.5
         ctx.beginPath()
         ctx.arc(cx, cy, radius, 0, math.pi * 2)
         ctx.stroke()
 
-        # 剩余护盾进度弧
         ctx.strokeStyle = f"rgba(90, 245, 255, {base_alpha})"
         ctx.lineWidth = 3.2
         ctx.beginPath()
@@ -901,7 +906,6 @@ class Player:
         cx = self.x + self.w / 2
         cy = self.y + self.h / 2
 
-        # 2.5D 投影：机身下方柔和阴影，把战机从背景中“托起”
         ctx.save()
         ctx.globalAlpha = 0.30
         ctx.fillStyle = "#000000"
@@ -928,14 +932,11 @@ class Player:
         self._draw_shield(cx, cy)
 
     def shoot(self):
-        if self.shoot_cd > 0:
+        if self.shoot_cd > 0 or len(bullets) >= MAX_BULLETS:
             return
         self.shoot_cd = 10
         play_sound("shoot", 0.22)
         self.alt_fire_cycle = (self.alt_fire_cycle + 1) % 8
-
-        if len(bullets) >= MAX_BULLETS:
-            return
 
         cx = self.x + self.w / 2
         tier = self.weapon
@@ -965,6 +966,8 @@ class Player:
             )
         elif tier == "twin":
             for ox, dx, dy in ((-10, -1.8, -8.4), (0, 0, -9.2), (10, 1.8, -8.4)):
+                if len(bullets) >= MAX_BULLETS:
+                    break
                 bullets.append(
                     Bullet(cx + ox - 3, self.y - 10, dx, dy, "player", damage=14, weapon_tier=tier)
                 )
@@ -976,6 +979,8 @@ class Player:
                 (7, 1.5, -8.7),
                 (14, 3.0, -7.8),
             ):
+                if len(bullets) >= MAX_BULLETS:
+                    break
                 bullets.append(
                     Bullet(cx + ox - 3, self.y - 10, dx, dy, "player", damage=12, weapon_tier=tier)
                 )
@@ -998,6 +1003,7 @@ class Player:
                             damage=9,
                             homing=True,
                             speed=6.4,
+                            ttl=240,
                             turn_rate=0.11,
                             weapon_tier=tier,
                         )
@@ -1050,7 +1056,6 @@ class Enemy:
         )
 
     def draw(self):
-        # 2.5D 投影阴影：让敌机像悬在星云之上
         ctx.save()
         ctx.globalAlpha = 0.24
         ctx.fillStyle = "#000000"
@@ -1074,7 +1079,6 @@ class Enemy:
             ctx.fillStyle = "#c44" if self.kind == "small" else "#933"
             ctx.fillRect(self.x, self.y, self.w, self.h)
 
-        # 受击闪光反馈
         if self.hit_flash > 0:
             ctx.save()
             ctx.globalAlpha = 0.45
@@ -1097,15 +1101,18 @@ class Enemy:
     def update(self):
         self.x += self.vx
         self.y += self.vy
-        if self.x <= 0 or self.x + self.w >= canvas.width:
+        max_x = max(0, canvas.width - self.w)
+        if self.x <= 0 and self.vx < 0:
             self.vx = -self.vx
-            self.x = clamp(self.x, 0, canvas.width - self.w)
+        elif self.x >= max_x and self.vx > 0:
+            self.vx = -self.vx
+        self.x = clamp(self.x, 0, max_x)
 
         if self.hit_flash > 0:
             self.hit_flash -= 1
 
         self.cd -= 1
-        if self.cd > 0 or self.y < 10:
+        if self.cd > 0 or self.y < 10 or player is None or player.hp <= 0:
             return
 
         self.cd = int(90 - 30 * randf(0, 1))
@@ -1179,28 +1186,11 @@ class Enemy:
                         damage=18,
                     )
                 )
-            if len(bullets) < MAX_BULLETS and random.random() < 0.35:
-                bullets.append(
-                    Bullet(
-                        cx - 7,
-                        cy,
-                        vx * 0.65,
-                        vy * 0.65,
-                        "enemy",
-                        bullet_type="homing",
-                        sprite_key="boss_bullet_thunderball_red",
-                        w=15,
-                        h=15,
-                        damage=16,
-                        homing=True,
-                        speed=3.2,
-                        turn_rate=0.18,
-                    )
-                )
 
 
 _boss_bar_grad = None
 _boss_bar_grad_key = None
+
 
 class Boss:
     def __init__(self):
@@ -1229,7 +1219,6 @@ class Boss:
         cx = self.x + self.w / 2
         cy = self.y + self.h / 2
 
-        # 狂暴状态底层危险光环
         if enraged:
             pulse = 0.24 + 0.14 * math.sin(frame * 0.24)
             ctx.save()
@@ -1245,7 +1234,9 @@ class Boss:
         normal_img = SPRITES.get("boss")
         if (enraged or self.phase >= 2) and _is_img_ready(crazy_img):
             frame_idx = (frame // 8) % 2
-            ctx.drawImage(crazy_img, 0, frame_idx * 200, 200, 200, self.x, self.y, self.w, self.h)
+            ctx.drawImage(
+                crazy_img, 0, frame_idx * 200, 200, 200, self.x, self.y, self.w, self.h
+            )
         elif _is_img_ready(normal_img):
             ctx.drawImage(normal_img, self.x, self.y, self.w, self.h)
         else:
@@ -1272,14 +1263,12 @@ class Boss:
         enraged = self.is_enraged()
 
         ctx.save()
-        # 背景槽
         ctx.fillStyle = "rgba(6, 12, 28, 0.78)"
         ctx.fillRect(bar_x - 3, bar_y - 3, bar_w + 6, bar_h + 6)
         ctx.strokeStyle = "rgba(255, 92, 118, 0.62)" if enraged else "rgba(110, 215, 255, 0.45)"
         ctx.lineWidth = 1.5
         ctx.strokeRect(bar_x - 3, bar_y - 3, bar_w + 6, bar_h + 6)
 
-        # 渐变血条填充
         if ratio > 0:
             key = (int(bar_x), int(bar_w), enraged)
             if _boss_bar_grad_key != key or _boss_bar_grad is None:
@@ -1296,11 +1285,9 @@ class Boss:
             ctx.fillStyle = _boss_bar_grad
             ctx.fillRect(bar_x, bar_y, bar_w * ratio, bar_h)
 
-            # 顶部高光细线
             ctx.fillStyle = "rgba(255, 255, 255, 0.28)"
             ctx.fillRect(bar_x, bar_y, bar_w * ratio, 3)
 
-        # 标签文字
         ctx.font = "800 11px 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
         ctx.textAlign = "left"
         ctx.textBaseline = "bottom"
@@ -1313,7 +1300,6 @@ class Boss:
         ctx.fillText(f"{int(math.ceil(ratio * 100))}%", bar_x + bar_w, bar_y - 5)
         ctx.restore()
 
-        # Boss 出场警示横幅
         if self.warning_timer > 0:
             alpha = min(1.0, self.warning_timer / 24.0) * (0.68 + 0.32 * math.sin(frame * 0.45))
             banner_y = canvas.height * 0.34
@@ -1352,20 +1338,23 @@ class Boss:
         else:
             speed_mul = 1.28 if self.is_enraged() else 1.0
             self.x += self.vx * speed_mul
-            if self.x <= 8 or self.x + self.w >= canvas.width - 8:
+            max_x = max(8, canvas.width - self.w - 8)
+            if self.x <= 8 and self.vx < 0:
                 self.vx = -self.vx
-                self.x = clamp(self.x, 8, canvas.width - self.w - 8)
+            elif self.x >= max_x and self.vx > 0:
+                self.vx = -self.vx
+            self.x = clamp(self.x, 8, max_x)
 
         self.cd -= 1
         if self.cd <= 0:
             self.pattern_count += 1
             base_cd = 64 if self.is_enraged() else 78
             self.cd = max(44, base_cd - self.pattern_count)
-            self.phase = (self.phase + 1) % 4
             self.fire_pattern(self.phase)
+            self.phase = (self.phase + 1) % 4
 
     def fire_pattern(self, pattern):
-        if len(bullets) >= MAX_BULLETS:
+        if len(bullets) >= MAX_BULLETS or player is None or player.hp <= 0:
             return
         cx = self.x + self.w / 2
         cy = self.y + self.h - 10
@@ -1378,7 +1367,17 @@ class Boss:
                 rad = (deg / 180.0) * math.pi
                 vx, vy = 3.1 * math.sin(rad), 3.1 * math.cos(rad)
                 bullets.append(
-                    Bullet(cx - 6, cy, vx, vy, "enemy", sprite_key="boss_bullet_default", w=12, h=20, damage=14)
+                    Bullet(
+                        cx - 6,
+                        cy,
+                        vx,
+                        vy,
+                        "enemy",
+                        sprite_key="boss_bullet_default",
+                        w=12,
+                        h=20,
+                        damage=14,
+                    )
                 )
         elif pattern == 1:
             # 锁定连发雷球
@@ -1389,7 +1388,11 @@ class Boss:
                     break
                 ang = base_ang + (k - 5) * 0.085
                 vx, vy = 3.3 * math.cos(ang), 3.3 * math.sin(ang)
-                sk = "boss_bullet_thunderball_red" if k % 2 == 0 else "boss_bullet_thunderball_green"
+                sk = (
+                    "boss_bullet_thunderball_red"
+                    if k % 2 == 0
+                    else "boss_bullet_thunderball_green"
+                )
                 bullets.append(
                     Bullet(cx - 7, cy, vx, vy, "enemy", sprite_key=sk, w=15, h=15, damage=14)
                 )
@@ -1416,7 +1419,7 @@ class Boss:
                     )
                 )
         else:
-            # 混合弹幕：四轨烈焰光束 + 双侧追踪雷球
+            # 混合弹幕：四轨烈焰光束 + 双侧瞄准雷球（直线飞行，不追踪）
             for lane in (-44, -18, 18, 44):
                 if len(bullets) >= MAX_BULLETS:
                     break
@@ -1434,24 +1437,23 @@ class Boss:
                         damage=20,
                     )
                 )
+            tx, ty = player.x + player.w / 2, player.y + player.h / 2
             for side in (-52, 52):
                 if len(bullets) >= MAX_BULLETS:
                     break
+                dx, dy = tx - (cx + side), ty - (cy + 4)
+                mag = math.sqrt(dx * dx + dy * dy) or 1.0
                 bullets.append(
                     Bullet(
                         cx + side - 8,
                         cy + 4,
-                        0,
-                        3.1,
+                        dx / mag * 3.4,
+                        dy / mag * 3.4,
                         "enemy",
-                        bullet_type="homing",
                         sprite_key="boss_bullet_thunderball_green",
                         w=16,
                         h=16,
                         damage=18,
-                        homing=True,
-                        speed=3.4,
-                        turn_rate=0.15,
                     )
                 )
 
@@ -1474,6 +1476,7 @@ def _nearest_target(px, py):
         if d2 < best_d2:
             best = boss
     return best
+
 
 class Bullet:
     # 指向性子弹精灵朝向校准偏移量
@@ -1499,7 +1502,7 @@ class Bullet:
         speed=None,
         bullet_type="normal",
         damage=12,
-        ttl=0,
+        ttl=None,
         turn_rate=0.4,
         weapon_tier=None,
     ):
@@ -1517,7 +1520,12 @@ class Bullet:
         self.ttl = ttl
         self.turn_rate = turn_rate
         # 锁定发射时的武器阶层，避免后续换枪导致空中子弹变色
-        self.weapon_tier = weapon_tier or (player.weapon if owner == "player" else "single")
+        if weapon_tier is not None:
+            self.weapon_tier = weapon_tier
+        elif owner == "player" and player is not None:
+            self.weapon_tier = player.weapon
+        else:
+            self.weapon_tier = "single"
         vlen = math.sqrt(vx * vx + vy * vy)
         self.speed = speed or (vlen or 7.0)
         self.age = 0
@@ -1558,14 +1566,12 @@ class Bullet:
         ctx.save()
         ctx.translate(cx, cy)
         ctx.rotate(ang)
-        # 淡紫色能量辉光，让追踪弹在弹幕中一眼可辨
         ctx.globalAlpha = 0.30
         ctx.fillStyle = meta["outer"]
         ctx.beginPath()
         ctx.arc(0, 0, 10.5, 0, math.pi * 2)
         ctx.fill()
         ctx.globalAlpha = 1.0
-        # 尾焰
         ctx.fillStyle = meta["flame_outer"]
         ctx.beginPath()
         ctx.moveTo(-3.4, self.h / 2)
@@ -1573,7 +1579,6 @@ class Bullet:
         ctx.lineTo(0, self.h / 2 + 9)
         ctx.closePath()
         ctx.fill()
-        # 弹体
         ctx.fillStyle = meta["outer"]
         ctx.beginPath()
         ctx.moveTo(0, -self.h / 2)
@@ -1600,7 +1605,8 @@ class Bullet:
         if not _is_img_ready(img):
             ctx.fillStyle = "#ff9933"
             ctx.beginPath()
-            ctx.arc(self.x + self.w / 2, self.y + self.h / 2, max(self.w, self.h) * 0.45, 0, math.pi * 2)
+            radius = max(self.w, self.h) * 0.45
+            ctx.arc(self.x + self.w / 2, self.y + self.h / 2, radius, 0, math.pi * 2)
             ctx.fill()
             return
 
@@ -1654,11 +1660,8 @@ class Bullet:
                     life=12,
                 )
             )
-        if self.homing and player.hp > 0:
-            if self.owner == "enemy":
-                target = player
-            else:
-                target = _nearest_target(self.x + self.w / 2, self.y + self.h / 2)
+        if self.homing and self.owner == "player":
+            target = _nearest_target(self.x + self.w / 2, self.y + self.h / 2)
             if target is not None:
                 dx = (target.x + target.w / 2) - (self.x + self.w / 2)
                 dy = (target.y + target.h / 2) - (self.y + self.h / 2)
@@ -1674,7 +1677,7 @@ class Bullet:
 
         self.x += self.vx
         self.y += self.vy
-        if self.ttl > 0:
+        if self.ttl is not None:
             self.ttl -= 1
 
 
@@ -1711,7 +1714,6 @@ class PowerUp:
         if self.kind == "weapon" and player.weapon == "single":
             fill_glow, ring_color = "rgba(255, 110, 62, 0.30)", "#ff7e47"
 
-        # 呼吸能量光环
         ctx.save()
         ctx.fillStyle = fill_glow
         ctx.beginPath()
@@ -1803,7 +1805,7 @@ def update_hud():
             _set_text_cached(
                 combo_mult_el,
                 "combo_mult",
-                "x%.1f" % min(COMBO_MAX_MULT, 1.0 + combo * COMBO_STEP),
+                f"x{min(COMBO_MAX_MULT, 1.0 + combo * COMBO_STEP):.1f}",
             )
 
     if hp_wrap_el is not None:
@@ -1847,22 +1849,23 @@ def register_kill(base_score, x, y):
     gain = int(base_score * mult)
     score += gain
     if combo >= 3 and combo % 5 == 0:
-        add_floating_text(x, y - 16, "连击 x%d" % combo, "#fde047")
+        add_floating_text(x, y - 16, f"连击 x{combo}", "#fde047")
     return gain
 
+
 def _split_bullet(b):
-    """分裂弹到达寿命后在原地炸裂成三枚小弹。"""
+    """分裂弹到达寿命后向下扇形炸裂成三枚小弹。"""
     if len(bullets) >= MAX_BULLETS - 2:
         return
     cx, cy = b.x + b.w / 2, b.y + b.h / 2
     for k in range(3):
-        ang = -math.pi / 2 + (k - 1) * 0.55 + randf(-0.12, 0.12)
+        ang = math.pi / 2 + (k - 1) * 0.55 + randf(-0.12, 0.12)
         bullets.append(
             Bullet(
                 cx - 5,
                 cy - 5,
                 2.8 * math.cos(ang),
-                2.8 * math.sin(ang) + 0.6,
+                2.8 * math.sin(ang),
                 "enemy",
                 sprite_key="boss_bullet_sun_particle",
                 w=12,
@@ -1900,7 +1903,6 @@ def trigger_clear_wave():
     add_ring(px, py, max(canvas.width, canvas.height) * 0.30, "#c084fc", line_width=3.5, life=22)
     add_ring(px, py, 120, "#ffffff", line_width=2.4, life=14)
 
-    # 放射状闪电，营造 EMP 全屏冲击的观感
     bolts = 10
     for k in range(bolts):
         ang = k * (math.pi * 2 / bolts) + randf(-0.18, 0.18)
@@ -1927,7 +1929,6 @@ def _defeat_boss():
 
     play_sound("bigboom", 0.65)
     shake = max(shake, 18)
-    # 击杀演出：短暂白闪 + 慢动作，让Boss解体更有分量
     clear_flash = max(clear_flash, 16)
     slowmo_timer = max(slowmo_timer, CLEAR_SLOWMO_FRAMES)
     boss = None
@@ -2114,6 +2115,21 @@ def reset_game():
     update_hud()
 
 
+def _update_fx():
+    for fx in list(effects):
+        fx.update()
+        if fx.t <= 0:
+            safe_remove(effects, fx)
+    for pt in list(particles):
+        pt.update()
+        if pt.life <= 0:
+            safe_remove(particles, pt)
+    for ft in list(floating_texts):
+        ft.update()
+        if ft.t <= 0:
+            safe_remove(floating_texts, ft)
+
+
 def _step_playing():
     global frame, score, shake, death_timer, combo, combo_timer, clear_flash, slowmo_timer
 
@@ -2160,7 +2176,6 @@ def _step_playing():
     if boss is not None:
         boss.update()
 
-    # 敌机刷怪逻辑
     if random.random() < get_diff_param("enemy_rate"):
         if boss is None:
             spawn_enemy()
@@ -2170,26 +2185,21 @@ def _step_playing():
         elif selected_diff == "hard":
             spawn_enemy()
 
-    # 更新敌机
     for e in list(enemies):
         e.update()
         if e.y > canvas.height + 50:
             safe_remove(enemies, e)
 
-    # 更新子弹
     for b in list(bullets):
         b.update()
-        if b.bullet_type == "laser" and b.ttl <= 0:
-            safe_remove(bullets, b)
-            continue
-        if b.bullet_type == "splitter" and b.ttl <= 0:
-            _split_bullet(b)
+        if b.ttl is not None and b.ttl <= 0:
+            if b.bullet_type == "splitter":
+                _split_bullet(b)
             safe_remove(bullets, b)
             continue
         if b.y < -60 or b.y > canvas.height + 60 or b.x < -60 or b.x > canvas.width + 60:
             safe_remove(bullets, b)
 
-    # 更新道具
     for p in list(powers):
         p.update()
         if p.y > canvas.height + 50:
@@ -2206,7 +2216,8 @@ def _step_playing():
                 safe_remove(bullets, b)
                 e.hp -= b.damage
                 e.hit_flash = 3
-                spawn_sparks(b.x + b.w / 2, b.y, 4, TIER_META[b.weapon_tier]["inner"], 1.0, 3.2)
+                spark_color = TIER_META[b.weapon_tier]["inner"]
+                spawn_sparks(b.x + b.w / 2, b.y, 4, spark_color, 1.0, 3.2)
                 if e.hp <= 0:
                     add_explosion(e.x + e.w / 2, e.y + e.h / 2, size=max(e.w, e.h) * 1.15, sparks=8)
                     play_sound("boom", 0.24)
@@ -2230,7 +2241,6 @@ def _step_playing():
             if boss.hp <= 0:
                 _defeat_boss()
 
-    # 敌方子弹撞击玩家
     if player.hp > 0:
         for b in list(bullets):
             if b.owner != "enemy":
@@ -2249,7 +2259,6 @@ def _step_playing():
                     play_sound("boom", 0.28)
                     shake = max(shake, 8)
 
-    # 敌机与 Boss 机体撞击玩家
     if player.hp > 0:
         for e in list(enemies):
             if _player_center_hit(e):
@@ -2273,28 +2282,13 @@ def _step_playing():
                 play_sound("boom", 0.30)
                 shake = max(shake, 12)
 
-    # 道具拾取检测
     if player.hp > 0:
         for p in list(powers):
             if rects_collide(p, player):
                 _apply_powerup(p)
                 safe_remove(powers, p)
 
-    # 更新视觉特效
-    for fx in list(effects):
-        fx.update()
-        if fx.t <= 0:
-            safe_remove(effects, fx)
-
-    for pt in list(particles):
-        pt.update()
-        if pt.life <= 0:
-            safe_remove(particles, pt)
-
-    for ft in list(floating_texts):
-        ft.update()
-        if ft.t <= 0:
-            safe_remove(floating_texts, ft)
+    _update_fx()
 
     if shake > 0:
         shake -= 1
@@ -2351,6 +2345,7 @@ def _draw_slowmo_rays():
         ctx.stroke()
     ctx.restore()
 
+
 def _draw_clear_wave_aura():
     if player.clear_wave_timer <= 0:
         return
@@ -2371,7 +2366,6 @@ def _draw_clear_wave_aura():
     ctx.arc(px, py, radius * 0.72, 0, math.pi * 2)
     ctx.stroke()
 
-    # 画面四边轻微青蓝充能提示框
     ctx.strokeStyle = f"rgba(0, 220, 255, {0.14 + 0.08 * math.sin(frame * 0.22)})"
     ctx.lineWidth = 8
     ctx.strokeRect(0, 0, canvas.width, canvas.height)
@@ -2449,8 +2443,8 @@ def _render():
         py = player.y + player.h / 2 if player is not None else canvas.height / 2
         radius = max(canvas.width, canvas.height) * 0.85
         grad = ctx.createRadialGradient(px, py, 0, px, py, radius)
-        grad.addColorStop(0.0, "rgba(214, 250, 255, %.3f)" % (0.50 * ratio))
-        grad.addColorStop(0.42, "rgba(110, 226, 255, %.3f)" % (0.20 * ratio))
+        grad.addColorStop(0.0, f"rgba(214, 250, 255, {0.50 * ratio:.3f})")
+        grad.addColorStop(0.42, f"rgba(110, 226, 255, {0.20 * ratio:.3f})")
         grad.addColorStop(1.0, "rgba(20, 80, 140, 0.0)")
         ctx.save()
         ctx.globalCompositeOperation = "lighter"
@@ -2488,14 +2482,7 @@ def _main_loop(ts):
         _render()
     elif state == "gameover":
         step_background(0.25)
-        for fx in list(effects):
-            fx.update()
-            if fx.t <= 0:
-                safe_remove(effects, fx)
-        for pt in list(particles):
-            pt.update()
-            if pt.life <= 0:
-                safe_remove(particles, pt)
+        _update_fx()
         _render()
 
     _raf_id = window.requestAnimationFrame(_raf_proxy)
@@ -2569,13 +2556,7 @@ def toggle_pause(*_args):
     else:
         _last_ts = None
         _accum_ms = 0.0
-        if not muted and _bgm_audio is not None:
-            try:
-                p = _bgm_audio.play()
-                if p is not None and hasattr(p, "catch"):
-                    p.catch(_noop_proxy)
-            except Exception:
-                pass
+        _resume_bgm()
         canvas.focus()
 
 
@@ -2683,17 +2664,26 @@ def setup_controls():
     def on_blur(_e):
         reset_input()
 
+    resize_timer = [None]
+    fit_proxy = _keep_proxy(lambda: fit_canvas())
+
+    def on_resize(_e):
+        if resize_timer[0] is not None:
+            window.clearTimeout(resize_timer[0])
+        resize_timer[0] = window.setTimeout(fit_proxy, 120)
+
     window.addEventListener("keydown", _keep_proxy(on_keydown))
     window.addEventListener("keyup", _keep_proxy(on_keyup))
     window.addEventListener("blur", _keep_proxy(on_blur))
-    window.addEventListener("resize", _keep_proxy(lambda _e: fit_canvas()))
+    window.addEventListener("resize", _keep_proxy(on_resize))
 
     canvas.addEventListener("pointerdown", _keep_proxy(on_pointerdown))
     canvas.addEventListener("pointermove", _keep_proxy(on_pointermove))
     canvas.addEventListener("pointerup", _keep_proxy(on_pointerup))
     canvas.addEventListener("pointercancel", _keep_proxy(on_pointerup))
 
-    start_btn.addEventListener("click", _keep_proxy(on_start))
+    if start_btn is not None:
+        start_btn.addEventListener("click", _keep_proxy(on_start))
     if pause_btn is not None:
         pause_btn.addEventListener("click", _keep_proxy(toggle_pause))
     if mute_btn is not None:
@@ -2725,10 +2715,4 @@ setup_controls()
 _sync_mute_button()
 update_menu_records()
 
-# 启动主渲染循环（首页态也维持深空星云与星尘动态流动）
 _raf_id = window.requestAnimationFrame(_raf_proxy)
-
-# 若用户在 Pyodide 初始化前已点击“开始游戏”，就绪后立即自动开局
-if getattr(window, "__startClicked", False):
-    window.__startClicked = False
-    on_start(None)
